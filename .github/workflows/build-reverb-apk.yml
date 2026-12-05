@@ -1,0 +1,89 @@
+name: Build APK (with Reverb)
+
+on:
+  push:
+    branches: [main, 'v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          submodules: recursive
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Android SDK components
+        shell: bash
+        run: |
+          set -euo pipefail
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0" "build-tools;37.0.0" "ndk;27.1.12297006" "cmake;3.31.6"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.4.1'
+
+      - name: Install JS dependencies
+        shell: bash
+        run: npm ci
+
+      - name: Prepare signing
+        shell: bash
+        run: |
+          set -euo pipefail
+          tr -d '\r\n' < android/test-signing.b64 | base64 -d > android/app/release.keystore
+          chmod 600 android/app/release.keystore
+          cat > android/keystore.properties <<'EOF'
+          RELEASE_STORE_FILE=release.keystore
+          RELEASE_STORE_PASSWORD=musicfree
+          RELEASE_KEY_ALIAS=musicfree-test
+          RELEASE_KEY_PASSWORD=musicfree
+          EOF
+
+      - name: Build release APK
+        shell: bash
+        working-directory: android
+        run: |
+          set -euo pipefail
+          gradle assembleRelease --no-daemon -PreactNativeArchitectures=arm64-v8a --stacktrace
+
+      - name: Verify APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          ls -lh android/app/build/outputs/apk/release/
+          APK=$(ls android/app/build/outputs/apk/release/*.apk | head -1)
+          echo "APK=$APK"
+          "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --print-certs "$APK" | head -5
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v5
+        with:
+          name: reverb-apk
+          path: android/app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: reverb-build-${{ github.run_number }}
+          name: reverb-build-${{ github.run_number }}
+          files: android/app/build/outputs/apk/release/*.apk
